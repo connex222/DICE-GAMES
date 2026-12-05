@@ -18,7 +18,7 @@ Seven dice games in one place, castable to a TV:
 
 ### TV multiplayer, 18 November 2026
 
-Open the multiplayer URL on the TV or PC, choose **Host TV multiplayer**, choose one of the seven games, and display the generated QR code. Guests scan it from their own phone (or enter the four-letter room code), type their name, and wait for the host to start. The TV displays public information, the scores and current turn; phones provide individual controls. The original standalone version remains unchanged. Server rolls dice and validates moves. Liar's Dice keeps each person's secret cup private until a challenge reveal.
+Open the multiplayer URL on the TV or PC (or run `START-POCKET-GAMEBOX.bat tv` on Windows), choose **Host TV multiplayer**, choose one of the seven games, and display the generated QR code. Guests scan it from their own phone or choose **Join a TV game** from the phone lobby (or enter the four-letter room code), type their name, and wait for the host to start. The TV displays public information, the scores and current turn; phones provide individual controls. The original standalone version remains unchanged. Server rolls dice and validates moves. Liar's Dice keeps each person's secret cup private until a challenge reveal.
 
 This is the first seven-game TV implementation using each game's original core rules in default modes. Original optional variants, hardware audio quality and full physical eight-phone gameplay remain outstanding acceptance checks. Rooms live in server memory and are lost across service restarts or deploys; players can reconnect after a simple browser refresh while the room survives.
 
