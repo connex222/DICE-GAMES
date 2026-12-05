@@ -1,9 +1,19 @@
 import http from 'node:http';
 import { readFile } from 'node:fs/promises';
-import { randomInt, randomBytes } from 'node:crypto';
+import { randomInt, randomBytes, timingSafeEqual } from 'node:crypto';
 import { WebSocketServer, WebSocket } from 'ws';
 import QRCode from 'qrcode';
 import {GAMES,start,next,view,current} from './engines.mjs';
+import { clientIp, isLocalAddress, makeBudget, safeSend } from './abuse.mjs';
+
+// Abuse limits. Home-network and loopback addresses are exempt from the per-address ones.
+const LIMITS={MAX_ROOMS:500,MAX_ROOMS_PER_IP:3,MAX_CONN_PER_IP:20,BAD_LOOKUPS_PER_MIN:30,MAX_BUFFERED_BYTES:1024*1024};
+const badLookups=makeBudget(LIMITS.BAD_LOOKUPS_PER_MIN);
+const qrBudget=makeBudget(60),qrCache=new Map();
+const connCount=new Map();
+const sameSecret=(a,b)=>typeof a==='string'&&typeof b==='string'&&a.length===b.length&&timingSafeEqual(Buffer.from(a),Buffer.from(b));
+// A wrong room code or session token uses up part of this address's guessing budget.
+const wrongGuess=(ctx,message)=>{if(!ctx.local)badLookups(ctx.ip);return Error(message);};
 
 const PORT=Number(process.env.PORT||3000);
 const PUBLIC_ORIGIN=process.env.PUBLIC_ORIGIN?.replace(/\/+$/,'');
@@ -17,8 +27,12 @@ let shuttingDown=false;
 const code=()=>Array.from({length:4},()=>CODE_CHARS[randomInt(CODE_CHARS.length)]).join('');
 const token=()=>randomBytes(32).toString('base64url');
 const open=ws=>ws?.readyState===WebSocket.OPEN;
-const send=(ws,m)=>{if(open(ws))ws.send(JSON.stringify(m));};
-const clean=s=>String(s||'').trim().replace(/[\x00-\x1f<>]/g,'').slice(0,22);
+const send=(ws,m)=>{if(open(ws))safeSend(ws,JSON.stringify(m),LIMITS.MAX_BUFFERED_BYTES);};
+// Names are cut first, then lose control characters and invisible format characters
+// (right-to-left overrides, zero-width spaces), keeping a zero-width joiner inside an emoji.
+const HIDDEN=/[\p{Cf}\p{Co}\p{Cn}]/gu;
+const stripHidden=s=>s.replace(HIDDEN,(ch,i,all)=>ch==='\u200d'&&/\p{Extended_Pictographic}\uFE0F?$/u.test(all.slice(Math.max(0,i-3),i))&&/^\p{Extended_Pictographic}/u.test(all.slice(i+1,i+3))?ch:'');
+const clean=s=>stripHidden(String(s||'').slice(0,64)).replace(/[\x00-\x1f\x7f<>]/g,'').trim().slice(0,22);
 const goodCode=s=>typeof s==='string'&&/^[A-HJ-NP-Z2-9]{4}$/.test(s);
 const errors=(ws,msg)=>send(ws,{type:'error',message:msg});
 const available=new Set(GAMES.map(([id])=>id));
@@ -49,16 +63,21 @@ function processMessage(ws,ctx,data) {
  const entered=typeof data.code==='string'?data.code.toUpperCase():'';
  if(type==='host'){
   if(ctx.code)throw Error('Already joined a room.');
-  let roomCode;do{roomCode=code()}while(rooms.has(roomCode));
+  if(!ctx.local){let mine=0;for(const r of rooms.values())if(r.creatorIp===ctx.ip)mine++;
+   if(mine>=LIMITS.MAX_ROOMS_PER_IP)throw Error('Too many games are open from this network. Close one and try again.');}
+  if(rooms.size>=LIMITS.MAX_ROOMS)throw Error('The server is full right now. Try again in a few minutes.');
+  let roomCode=null;for(let i=0;i<50&&!roomCode;i++){const c=code();if(!rooms.has(c))roomCode=c;}
+  if(!roomCode)throw Error('The server is full right now. Try again in a few minutes.');
   const host={token:token(),ws};
-  const room={code:roomCode,host,players:[],game:'shut-the-box',state:null,lastActive:Date.now()};
+  const room={code:roomCode,host,players:[],game:'shut-the-box',state:null,lastActive:Date.now(),creatorIp:ctx.local?null:ctx.ip};
   rooms.set(roomCode,room);ctx.code=roomCode;ctx.role='host';
   send(ws,{type:'hosted',code:roomCode,token:host.token});broadcast(room);return;
  }
- if(!goodCode(entered)||!rooms.has(entered))throw Error('Room not found. Check the four-letter code.');
+ if(!ctx.local&&badLookups.blocked(ctx.ip))throw Error('Too many wrong codes. Wait a minute and try again.');
+ if(!goodCode(entered)||!rooms.has(entered))throw wrongGuess(ctx,'Room not found. Check the four-letter code.');
  const room=rooms.get(entered);
  if(type==='resumeHost'){
-  if(data.token!==room.host.token)throw Error('Host session not recognised.');
+  if(!sameSecret(data.token,room.host.token))throw wrongGuess(ctx,'Host session not recognised.');
   if(open(room.host.ws)&&room.host.ws!==ws)room.host.ws.close(4001,'Host reconnected');
   room.host.ws=ws;ctx.code=entered;ctx.role='host';
   send(ws,{type:'hosted',code:entered,token:room.host.token});broadcast(room);return;
@@ -67,11 +86,16 @@ function processMessage(ws,ctx,data) {
   if(ctx.code&&ctx.code!==entered)throw Error('Already in a different room.');
   let p;
   if(type==='resumePlayer'){
-   p=room.players.find(x=>x.token===data.token);
-   if(!p)throw Error('Your saved player session is no longer available.');
+   p=room.players.find(x=>sameSecret(data.token,x.token));
+   if(!p)throw wrongGuess(ctx,'Your saved player session is no longer available.');
   }else{
    if(room.state)throw Error('This match has started. Reconnect with your original phone.');
-   if(room.players.length>=8)throw Error('Room full: maximum eight players.');
+   if(room.players.length>=8){
+    // Free the seat of someone who has already left the lobby, so join/leave cycles cannot fill a room for good.
+    const gone=room.players.findIndex(x=>!open(x.ws));
+    if(gone<0)throw Error('Room full: maximum eight players.');
+    room.players.splice(gone,1);
+   }
    const name=clean(data.name);
    if(!name)throw Error('Please enter your name.');
    p={id:token(),token:token(),name,ws:null};room.players.push(p);
@@ -121,8 +145,12 @@ const HEADERS={'cache-control':'no-store','x-content-type-options':'nosniff','re
 function respond(res,status,body,contentType='text/plain; charset=utf-8'){
  res.writeHead(status,{...HEADERS,'content-type':contentType});res.end(body);
 }
-const server=http.createServer(async(req,res)=>{
- const url=new URL(req.url||'/', 'http://localhost');
+const server=http.createServer((req,res)=>{
+ handleHttp(req,res).catch(()=>{if(!res.headersSent)respond(res,400,'Bad request');else res.destroy();});
+});
+async function handleHttp(req,res){
+ let url;
+ try{url=new URL(req.url||'/', 'http://localhost');}catch{return respond(res,400,'Bad request');}
  if(url.pathname==='/health')return respond(res,200,
   JSON.stringify({ok:true,rooms:rooms.size,uptime:Math.floor(process.uptime())}),
   'application/json; charset=utf-8');
@@ -139,24 +167,43 @@ const server=http.createServer(async(req,res)=>{
   catch{return respond(res,404,'Artwork unavailable');}
  }
  if(url.pathname==='/qr'){
+  // Any well-formed code gets a QR picture, so this cannot be used to find out which rooms exist.
   const roomCode=url.searchParams.get('code')?.toUpperCase();
-  if(!goodCode(roomCode)||!rooms.has(roomCode))return respond(res,404,'Room unavailable');
-  const origin=PUBLIC_ORIGIN||HOST;
-  const join=origin+'/multiplayer-seven.html?join='+roomCode;
-  try{return respond(res,200,await QRCode.toString(join,{type:'svg',width:320,margin:2,errorCorrectionLevel:'M'}),'image/svg+xml');}
-  catch{return respond(res,500,'QR creation failed');}
+  if(!goodCode(roomCode))return respond(res,404,'Room unavailable');
+  const ip=clientIp(req);
+  if(!qrCache.has(roomCode)&&!isLocalAddress(ip)&&!qrBudget(ip))return respond(res,429,'Too many requests');
+  try{
+   let svg=qrCache.get(roomCode);
+   if(!svg){
+    const origin=PUBLIC_ORIGIN||HOST;
+    svg=await QRCode.toString(origin+'/multiplayer-seven.html?join='+roomCode,{type:'svg',width:320,margin:2,errorCorrectionLevel:'M'});
+    if(qrCache.size>=500)qrCache.delete(qrCache.keys().next().value);
+    qrCache.set(roomCode,svg);
+   }
+   return respond(res,200,svg,'image/svg+xml');
+  }catch{return respond(res,500,'QR creation failed');}
  }
  return respond(res,404,'Not found');
-});
-const wss=new WebSocketServer({server,maxPayload:4096,perMessageDeflate:false});
+}
+const wss=new WebSocketServer({server,maxPayload:4096,perMessageDeflate:false,verifyClient:({req})=>{
+ const ip=clientIp(req);
+ return isLocalAddress(ip)||(connCount.get(ip)||0)<LIMITS.MAX_CONN_PER_IP;
+}});
 wss.on('connection',(ws,req)=>{
+ // Oversized or malformed frames raise 'error'; without a listener that would stop the whole server.
+ ws.on('error',()=>ws.terminate());
  if(shuttingDown){ws.close(1012,'Server restarting');return;}
+ const ip=clientIp(req),local=isLocalAddress(ip);
+ if(!local){
+  connCount.set(ip,(connCount.get(ip)||0)+1);
+  ws.once('close',()=>{const n=(connCount.get(ip)||1)-1;if(n<=0)connCount.delete(ip);else connCount.set(ip,n);});
+ }
  ws.isAlive=true;
  ws.on('pong',()=>{ws.isAlive=true;});
  // Prevent unrelated sites from using the user's logged-in browser as an unsolicited controller.
  const origin=req.headers.origin;
  if(origin && !([PUBLIC_ORIGIN,HOST].filter(Boolean).includes(origin))){ws.close(1008,'Invalid origin');return;}
- const ctx={role:null,code:null,playerId:null};
+ const ctx={role:null,code:null,playerId:null,ip,local};
  let recent=0,excess=0;
  ws.on('message',buf=>{
   const at=Date.now();excess=at-recent<160?excess+1:Math.max(0,excess-1);recent=at;
@@ -176,6 +223,7 @@ const timer=setInterval(()=>{
  for(const [id,room] of rooms)if(at-room.lastActive>2*60*60*1000){
   send(room.host.ws,{type:'expired'});for(const p of room.players)send(p.ws,{type:'expired'});rooms.delete(id);
  }
+ badLookups.sweep(at);qrBudget.sweep(at);
 },60000);timer.unref();
 
 // A missed pong is detected at the next tick (within 50 seconds). terminate()
@@ -215,5 +263,7 @@ function shutdown(){
  }
  wss.close(()=>{wsClosed=true;finished();});
 }
+process.on('uncaughtException',e=>console.error('Uncaught exception',e));
+process.on('unhandledRejection',e=>console.error('Unhandled rejection',e));
 process.once('SIGTERM',shutdown);
 server.listen(PORT,()=>console.log('Seven-game multiplayer server listening on',PORT));

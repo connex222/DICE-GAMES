@@ -86,7 +86,11 @@ export function next(game,state,actorId,request){
  }else if(typ==='BID'){
   a.quantity=request.quantity;a.face=request.face;
  }else if(typ==='SCORE'){a.category=request.category;}
- else if(typ==='TOGGLE_DIE'||typ==='TOGGLE_HOLD'||typ==='LOCK'){a.index=request.index;}
+ else if(typ==='TOGGLE_DIE'||typ==='TOGGLE_HOLD'||typ==='LOCK'){
+  // Only a real die position: names such as '__proto__' would reach shared objects inside the rules sandbox.
+  if(!Number.isInteger(request.index)||request.index<0||request.index>=16)throw Error('Choose one of the dice.');
+  a.index=request.index;
+ }
  const s=Engine.reduce(state,a);
  if(s===state)throw Error('That action is not allowed in the current game state');
  return s;
