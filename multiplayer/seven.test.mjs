@@ -27,3 +27,16 @@ for(const [game] of GAMES){
   assert.throws(()=>next(game,s,'p1',{type:'HACK'}),/Move|Unsupported|Not your turn/i);
  });
 }
+test('bust-or-bank view shows the value of the dice selected this roll',()=>{
+ let s=start('bust-or-bank',players.slice(0,2),'ABCD');
+ for(let i=0;i<50&&s.gameData.phase!=='SELECTING';i++){
+  s=s.gameData.phase==='BUSTED'?next('bust-or-bank',s,s.players[s.turnIndex].id,{type:'PASS'}):next('bust-or-bank',s,s.players[s.turnIndex].id,{type:'ROLL'});
+ }
+ assert.equal(s.gameData.phase,'SELECTING');
+ const actor=s.players[s.turnIndex].id;
+ const index=s.gameData.dice.findIndex(d=>d.state==='free'&&(d.value===1||d.value===5));
+ if(index<0)return; // scoring roll made of triples only; nothing simple to select
+ s=next('bust-or-bank',s,actor,{type:'TOGGLE_DIE',index});
+ assert.equal(view('bust-or-bank',s,actor).gameData.selectionScore,s.gameData.dice[index].value===1?100:50);
+ assert.equal(s.gameData.selectionScore,undefined,'stored state is not changed');
+});
