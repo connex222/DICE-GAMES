@@ -35,7 +35,9 @@ small,.muted{color:#becec3}.top-right{display:flex;gap:10px;align-items:center;f
 #gameHint{min-height:30px;color:#fff0c4;font-weight:700}#roomLabel{letter-spacing:.13em;color:#ffe9b5}
 .notice{border-left:4px solid #dcb465;padding-left:10px;color:#cddcd1}
 body.phone main{max-width:640px}body.phone #board{display:none!important}body:not(.phone) #controller{display:none!important}
-body.phone #gameArt{max-height:145px}body.phone h1{font-size:1.6rem}body.phone .die{width:54px;height:58px;font-size:1.8rem}
+body.phone #gameArt{max-height:145px}body.phone h1{font-size:1.6rem}
+/* Phones: music and FX play on the TV only, so drop those buttons and the subtitle to bring the controls up. */
+body.phone header{margin-bottom:6px}body.phone header small,body.phone #music,body.phone #fx{display:none}body.phone #status{min-height:0;padding:2px}body.phone .die{width:54px;height:58px;font-size:1.8rem}
 footer{padding-top:24px;font-size:.82rem;color:#a5bbb2;text-align:center}
 @media(max-width:600px){.gamechoice{min-height:120px}.gamechoice img{max-height:75px}.code{letter-spacing:.09em}.panel{padding:15px}.top-right{width:100%}}
 @media(prefers-reduced-motion:reduce){*,*:before,*:after{transition:none!important;animation:none!important}}
@@ -238,7 +240,16 @@ function render(){
  }
 }
 function roster(players,gamePlayers=[],activeId){
- return players.map(p=>{const gp=gamePlayers?.find(x=>x.id===p.id);return '<li class="'+(activeId===p.id?'active':'')+'"><b>'+escapeText(p.name)+'</b><small>'+(p.connected?'● Online':'○ Reconnecting')+(gp&&gp.score!=null?' · '+escapeText(gp.score)+' pts':'')+'</small></li>';}).join('');
+ return players.map(p=>{const gp=gamePlayers?.find(x=>x.id===p.id);return '<li class="'+(activeId===p.id?'active':'')+'"><b>'+escapeText(p.name)+'</b><small>'+(p.connected?'● Online':'○ Reconnecting')+(gp&&gp.score!=null?' · '+escapeText(liveScore(gp,activeId)):'')+'</small></li>';}).join('');
+}
+// Shut the Box only adds a turn's standing tiles to the score when the turn ends; show the running total meanwhile.
+function liveScore(gp,activeId){
+ const g=state?.gameData;
+ if(game==='shut-the-box'&&state?.status==='PLAYING'&&gp.id===activeId&&g&&g.phase!=='TURN_OVER'){
+  let standing=0;for(let i=0;i<g.options.tiles;i++)if(g.open&(1<<i))standing+=i+1;
+  return (gp.score+standing)+' pts so far';
+ }
+ return gp.score+' pts';
 }
 function winnerText(){
  const g=state?.gameData||{};
@@ -265,11 +276,11 @@ function gameBoard(){
  if(!state)return '';
  const g=state.gameData;
  switch(game){
-  case 'shut-the-box':return '<div class="big">Round '+g.round+' • '+(g.phase==='CHOOSING'?'Roll total '+g.total:g.phase==='TURN_OVER'?'Turn complete':'Ready to roll')+'</div>'+shutTiles(g,false);
+  case 'shut-the-box':return '<div class="big">'+(g.phase==='DONE'?'Final result • '+(g.endReason==='shut'?escapeText(nameOf(g.lastTurn?.playerId))+' shut the box!':'Lowest score wins'):'Round '+g.round+' • '+(g.phase==='CHOOSING'?'Roll total '+g.total:g.phase==='TURN_OVER'?'Turn complete':'Ready to roll'))+'</div>'+shutTiles(g,false);
   case 'gilded-five':return '<div class="big">Round '+g.round+' / 13 • Rolls '+g.rolls+'/3</div>'+tileHtml(g.dice);
   case 'generala':return '<div class="big">Round '+g.round+' • Rolls '+g.rolls+'/3</div>'+tileHtml(g.dice.map(x=>x.value));
   case 'liars-dice':return '<div class="big">Round '+g.round+' • '+(g.bid?'Bid: '+g.bid.quantity+' × '+g.bid.face:'No bid yet')+'</div><p>Private dice are displayed only on player phones.</p>'+(g.reveal?'<div class="big">'+(g.reveal.ok?'Bid was TRUE':'Bid was FALSE')+' · '+g.reveal.count+' matching dice</div>':'');
-  case 'bust-or-bank':return '<div class="big">Turn total '+g.turnScore+' • '+g.phase+'</div>'+tileHtml(g.dice);
+  case 'bust-or-bank':return '<div class="big">Turn total '+(g.turnScore+(g.selectionScore||0))+' • '+g.phase+'</div>'+tileHtml(g.dice);
   case 'ten-of-a-kind':{const b=g.boards[state.players[state.turnIndex]?.id];return '<div class="big">Round '+g.round+' • Match ten dice</div>'+(b?tileHtml(b.dice.map(x=>x.v)):'');}
   case 'brain-raid':return '<div class="big">'+escapeText(g.mode.toUpperCase())+' • '+g.turn.turnBrains+' brains collected</div><p>'+escapeText(faceName(g.turn.hand))+'</p><div class="big">Hits '+g.turn.hits+'</div>';
   default:return '';
@@ -316,7 +327,7 @@ function gamePhone(){
    if(g.phase==='REVEAL')html+='<div class="big">'+(g.reveal?.ok?'The bid was true':'The bid was false')+'</div>'+button('Next round','next',inactive);
    break;}
   case 'bust-or-bank':{
-   html='<div class="big">Turn score: '+g.turnScore+' • '+g.phase+'</div>'+diceWithAction(g.dice,'toggle',inactive||g.phase!=='SELECTING');
+   html='<div class="big">Turn score: '+(g.turnScore+(g.selectionScore||0))+' • '+g.phase+'</div>'+diceWithAction(g.dice,'toggle',inactive||g.phase!=='SELECTING');
    if(g.phase==='READY'||g.phase==='SELECTING')html+='<div class="button-row">'+button('Roll','roll',inactive)+button('Bank points','bank',inactive||g.phase!=='SELECTING')+'</div>';
    if(g.phase==='BUSTED')html+=button('Next player','pass',inactive);
    break;}

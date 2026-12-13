@@ -126,6 +126,11 @@ function gildedNext(state,actorId,a){
 }
 export function view(game,state,viewerId=null){
  if(game==='liars-dice')return adapters.get(game).Engine.viewFor(state,viewerId);
+ // The engine only adds the kept dice to turnScore on the next roll or bank, so send the live selection value too.
+ if(game==='bust-or-bank'&&state.status==='PLAYING'&&state.gameData.phase==='SELECTING'){
+  const sel=adapters.get(game).Engine.selection(state);
+  return {...state,gameData:{...state.gameData,selectionScore:sel.valid?sel.score:0}};
+ }
  return state;
 }
 export function current(game,state){
